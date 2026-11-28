@@ -7,19 +7,31 @@
 A faster drop-in for make.fun's own **makefun-diff 1.0.0** for the
 **diff-speed-01-run-20261126** bounty. `solve.js` answers every case exactly
 as makefun-diff does — same lines, same Myers greedy search with the
-deletion-wins tie-break, same patch format — but faster: lines are interned
-to integer ids once per case, the search runs on one flat `Int32Array`
-with no per-step allocation, and the search is banded to the diagonals the
-reference path can use (measured: the reference path's diagonal never
-wanders more than 46 past `[N-M, 0]` on 28 generator-drawn cases; the band
-reaches 384 past it, with an exact unbanded fallback if no path in the
-band is found). Deterministic: no clock, no randomness, nothing cached
-between cases.
+deletion-wins tie-break, same patch format — but faster.
+
+## v3: WASM SIMD128 two-phase Myers, zero-copy scan
+
+The whole pipeline runs in WebAssembly (AssemblyScript + SIMD128,
+`--runtime stub`, 57 MiB, the module embedded as base64 in `solve.js`):
+
+- **Zero-copy raw-JSON scan** — lines are recorded as raw spans (escapes
+  included), never unescaped up front.
+- **Interning by raw bytes** — a 1 MiB table (`[ptr][len][id][epoch]`),
+  plain FNV-1a, SIMD `memEq`.
+- **Two-phase banded Myers** — a SIMD128 compute pass (no snake) plus a
+  scalar snake pass whose iterations are independent. Band 128 primary
+  (2× margin over the measured max path wander of 63), band 384 fallback,
+  full band for small cases (`n+m ≤ 4000`), exact JS solve as the final
+  fallback. Deterministic: no clock, no randomness, nothing cached
+  between cases.
+- **Patch lines unescaped on demand** when written, with a fast path for
+  lines whose only escape is the trailing `\n`.
 
 Practice set: 4/4 answers identical to makefun-diff 1.0.0. Driver CPU
-~0.62s per set vs the house baseline ~2.02s on the same machine (~3.3x
-faster). Also verified byte-identical on 4,024 fuzz cases and 24 fresh
-generator-drawn cases.
+~139 ms net per set vs the house baseline ~2,392 ms on the same machine
+(~17× faster; steady `runAll` ~51 ms). Also verified byte-identical on
+4,024 fuzz cases and 40 fresh generator-drawn cases, and deterministic
+across repeated runs.
 
 ## Run
 
@@ -28,12 +40,13 @@ MAKEFUN_INPUT_DIR=input MAKEFUN_OUTPUT_DIR=output node main.ts
 ```
 
 `main.ts` reads every case from `<input>/cases.json`, answers each with
-`run()` from `solve.js`, and writes `<output>/answers.json`.
+`runAllCases()` from `solve.js` (WASM fast path, JS fallback on any
+failure), and writes `<output>/answers.json`.
 
 ## Layout
 
-- `solve.js` — the whole entry: line interning, banded Myers search with
-  exact backtrack, and the patch builder
+- `solve.js` — the whole entry: the v3 WASM module (embedded base64) plus
+  the v1 JS solve kept verbatim as the fallback
 - `main.ts` — the driver (the house baseline's, unchanged)
 
 ---
